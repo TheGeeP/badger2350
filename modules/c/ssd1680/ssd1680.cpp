@@ -17,6 +17,9 @@ namespace pimoroni {
   uint32_t __attribute__((section(".uninitialized_data"))) __attribute__((aligned (4))) framebuffer[WIDTH * HEIGHT];
 
   uint8_t __attribute__((section(".uninitialized_data"))) backbuffer[(WIDTH * HEIGHT) / 8];
+  uint8_t __attribute__((section(".uninitialized_data"))) prevbuffer[(WIDTH * HEIGHT) / 8];
+
+  bool prev_valid = false;
 
   enum reg {
     DOC      = 0x01,  // Set Gate Driver Output
@@ -73,22 +76,99 @@ namespace pimoroni {
   }
 
   bool SSD1680::set_update_speed(int update_speed) {
-    (void)update_speed;
+    this->update_speed = update_speed;
     return true;
   }
 
   void SSD1680::write_luts() {
     command(WLR, {
+// High bit     R RAM  (0x26) - bit 7 of brightness, inverted: 1 = dark half, 0 = light half
+// Low bit      BW RAM (0x24) - bit 6 of brightness, inverted: 1 = one step darker within that half
+// Row = R*2 + BW, 1 = black (the ~ in update()):
+// L0 - 00 - white
+// L1 - 01 - light gray
+// L2 - 10 - dark gray
+// L3 - 11 - black
+//        PA PB   PC PD
+// 0x40 = 01 00 | 00 00
+// 0xA8 = 10 10 | 10 00
+// 0xAA = 10 10 | 10 10
+//
+// 0x65 = 01 10 | 01 01
+// 00 - VSS - DCVCOM         - nothing
+// 01 - VSH1 - VSH1 + DCVCOM - push toward black
+// 10 - VSL - VSL + DCVCOM - push toward white
+// 11 - VSH2 - unused
+//
 //    Group:
 //    0     1     2     3     4     5     6     7     8     9     10    11
-      0x40, 0x68, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // VS L0
-      0xA0, 0x65, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // VS L1
-      0xA8, 0x65, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // VS L2
-      0xAA, 0x65, 0x50, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // VS L3
+      0x40, 0x68, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // VS L0 - white      (R0 BW0)
+      0xA0, 0x65, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // VS L1 - light gray (R0 BW1)
+      0xA8, 0x65, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // VS L2 - dark gray  (R1 BW0)
+      0xAA, 0x65, 0x50, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // VS L3 - black      (R1 BW1)
       0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // VS L4
     });
 //    Phase:
-//        L0    L1    L2    L3    L4    SR?             Repeat
+//       TP[A] TP[B] SR[AB] TP[C] TP[D] SR[CD] RP[]
+    data({0x02, 0x00, 0x00, 0x05, 0x0A, 0x00, 0x00}); // Group0
+    data({0x19, 0x19, 0x00, 0x02, 0x00, 0x00, 0x00}); // Group1
+    data({0x05, 0x0A, 0x00, 0x00, 0x00, 0x00, 0x00}); // Group2
+
+    // Remaining unused LUTs and config values
+    data({
+      0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // Group3
+      0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // Group4
+      0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // Group5
+      0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // Group6
+      0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // Group7
+      0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // Group8
+      0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // Group9
+      0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // Group10
+      0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // Group11
+//    Config:
+      0x44, 0x42, 0x22, 0x22, 0x23, 0x32, 0x00, 0x00, 0x00 // FR, XON
+    });
+
+    command(EOPT, {0x22});
+    command(GDVC, {0x17});
+    command(SDVC, {0x41, 0xAE, 0x32});
+    command(WVCOM, {0x28});
+
+    busy_wait();
+
+  }
+
+  // Fast mode: R RAM (0x26) holds the previous frame, BW RAM (0x24) the new one,
+  // 1 bit per pixel with 1 = black (see the ~ in update()). Row = R*2 + BW, so each
+  // row is an "old -> new" transition. Unchanged pixels get a tiny keep-alive push
+  // toward their own colour, which counters the slow drift from the VCOM offset.
+  // Note: Pimoroni's convention is the inverse of datasheet Table 6-5 (LUT0 = black
+  // there); with custom LUTs a row's colour is whatever its recipe drives.
+  void SSD1680::write_luts_fast() {
+    command(WLR, {
+// High bit     P - R RAM  (0x26) - Previous frame, 1 = black
+// Low bit      N - BW RAM (0x24) - New frame,      1 = black
+//        PA PB   PC PD
+// 0x40 = 01 00 | 00 00
+// 0xA8 = 10 10 | 10 00
+// 0xAA = 10 10 | 10 10
+//
+// 0x65 = 01 10 | 01 01
+// 00 - VSS - DCVCOM         - nothing
+// 01 - VSH1 - VSH1 + DCVCOM - push toward black
+// 10 - VSL - VSL + DCVCOM - push toward white
+// 11 - VSH2 - unused
+//
+//    Group:
+//    0     1     2     3     4     5     6     7     8     9     10    11
+      0xA0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // VS L0 - P0N0 - white to white: keep-alive, 2 ticks VSL
+      0xAA, 0x65, 0x50, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // VS L1 - P0N1 - white to black: stock black recipe (L3)
+      0x40, 0x68, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // VS L2 - P1N0 - black to white: stock white recipe (L0)
+      0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // VS L3 - P1N1 - black to black: keep-alive, 2 ticks VSH1
+      0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // VS L4
+    });
+//    Phase:
+//       TP[A] TP[B] SR[AB] TP[C] TP[D] SR[CD] RP[]
     data({0x02, 0x00, 0x00, 0x05, 0x0A, 0x00, 0x00}); // Group0
     data({0x19, 0x19, 0x00, 0x02, 0x00, 0x00, 0x00}); // Group1
     data({0x05, 0x0A, 0x00, 0x00, 0x00, 0x00, 0x00}); // Group2
@@ -133,7 +213,10 @@ namespace pimoroni {
     command(DEM, {0b001}); // x+ y-
     command(SRX, {X_START, X_END});
     command(SRY, {Y_START_L, Y_START_H, Y_END_L, Y_END_H});
-    //command(BWCTRL, {0x00});
+    // A[7:6]    A[5:4]  A[3]   A[2]      A[1:0]
+    //  00         00     0      1         00
+    // En. A[2:0] Ignr.   -    Flw. Lut    LUT0
+    command(BWCTRL, {0x04});
 
     busy_wait();
 
@@ -203,12 +286,17 @@ namespace pimoroni {
     busy_wait();
 
     // Write the LUTs (~200us)
-    write_luts();
+    if(update_speed == SPEED_FAST && prev_valid) {
+        write_luts_fast();
+    } else {
+        write_luts();
+    }
 
     command(SRXC, {X_START});
     command(SRYC, {Y_START_L, Y_START_H});
 
     command(WRAM_R);
+
     memset(backbuffer, 0, sizeof(backbuffer));
     for(auto y = 0; y < HEIGHT; y++) {
       for(auto x = 0; x < WIDTH; x++) {
@@ -219,23 +307,35 @@ namespace pimoroni {
         backbuffer[(y + x * HEIGHT) / 8] |= (src << bo_d);
       }
     }
-    data(sizeof(backbuffer), (const uint8_t*)backbuffer);
+
+    if(update_speed == SPEED_FAST && prev_valid) {
+        data(sizeof(prevbuffer), (const uint8_t*)prevbuffer);
+    } else {
+        data(sizeof(backbuffer), (const uint8_t*)backbuffer);
+    }
+
+    memcpy(prevbuffer, backbuffer, sizeof(backbuffer));
 
     command(SRXC, {X_START});
     command(SRYC, {Y_START_L, Y_START_H});
 
     command(WRAM_BW);
-    memset(backbuffer, 0, sizeof(backbuffer));
-    for(auto y = 0; y < HEIGHT; y++) {
-      for(auto x = 0; x < WIDTH; x++) {
-        uint bo_d = 7 - (y & 0b111);
-        uint32_t fb_src = framebuffer[x + y * WIDTH];
-        uint8_t src = ((fb_src & 0x00ff0000) >> 16) | ((fb_src & 0x0000ff00) >> 8) | ((fb_src & 0x000000ff));
-        src = ~(src >> 6) & 0b1;
-        backbuffer[(y + x * HEIGHT) / 8] |= (src << bo_d);
-      }
+    if(update_speed != SPEED_FAST || !prev_valid)
+    {
+        memset(backbuffer, 0, sizeof(backbuffer));
+        for(auto y = 0; y < HEIGHT; y++) {
+          for(auto x = 0; x < WIDTH; x++) {
+            uint bo_d = 7 - (y & 0b111);
+            uint32_t fb_src = framebuffer[x + y * WIDTH];
+            uint8_t src = ((fb_src & 0x00ff0000) >> 16) | ((fb_src & 0x0000ff00) >> 8) | ((fb_src & 0x000000ff));
+            src = ~(src >> 6) & 0b1;
+            backbuffer[(y + x * HEIGHT) / 8] |= (src << bo_d);
+          }
+        }
     }
     data(sizeof(backbuffer), (const uint8_t*)backbuffer);
+
+    prev_valid = true;
 
     command(BTST);
     command(DUC2, {0xC7});

@@ -21,6 +21,12 @@ namespace pimoroni {
       Y_END_L    = 0x00
     };
 
+    enum UPDATE_SPEED {
+        SPEED_FULL = 0,
+        SPEED_MEDIUM = 2,
+        SPEED_FAST = 3
+    };
+
     //--------------------------------------------------
     // Variables
     //--------------------------------------------------
@@ -37,6 +43,8 @@ namespace pimoroni {
 
     bool inverted = true; // Makes 0 black and 1 white, as is foretold.
     bool blocking = true;
+
+    int update_speed = 0;
 
   public:
     SSD1680() {
@@ -83,6 +91,7 @@ namespace pimoroni {
     bool set_update_speed(int update_speed);
 
     void write_luts();
+    void write_luts_fast();
     void set_blocking(bool blocking);
 
     void command(uint8_t reg, size_t len, const uint8_t *data);
