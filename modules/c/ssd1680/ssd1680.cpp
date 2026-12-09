@@ -140,8 +140,13 @@ namespace pimoroni {
 
   // Fast mode: R RAM (0x26) holds the previous frame, BW RAM (0x24) the new one,
   // 1 bit per pixel with 1 = black (see the ~ in update()). Row = R*2 + BW, so each
-  // row is an "old -> new" transition. Unchanged pixels get a tiny keep-alive push
-  // toward their own colour, which counters the slow drift from the VCOM offset.
+  // row is an "old -> new" transition, all in group 0 (14 ticks total):
+  //   phase A (2 ticks):  every pixel gets a keep-alive push toward its target colour,
+  //                       which counters the slow drift from the VCOM offset;
+  //   phase C (10 ticks): changed pixels only, driven straight to the new colour.
+  // Direct drive, no shake: a moving object steps cleanly, no stretch/blank stages.
+  // Gray pixels left by a full update are recorded as black/white, so the first
+  // fast update after a full one can leave them slightly gray for a few updates.
   // Note: Pimoroni's convention is the inverse of datasheet Table 6-5 (LUT0 = black
   // there); with custom LUTs a row's colour is whatever its recipe drives.
   void SSD1680::write_luts_fast() {
@@ -149,11 +154,10 @@ namespace pimoroni {
 // High bit     P - R RAM  (0x26) - Previous frame, 1 = black
 // Low bit      N - BW RAM (0x24) - New frame,      1 = black
 //        PA PB   PC PD
+// 0xA0 = 10 10 | 00 00   (B is 0 ticks, so effectively VSL in A)
+// 0x44 = 01 00 | 01 00
+// 0x88 = 10 00 | 10 00
 // 0x40 = 01 00 | 00 00
-// 0xA8 = 10 10 | 10 00
-// 0xAA = 10 10 | 10 10
-//
-// 0x65 = 01 10 | 01 01
 // 00 - VSS - DCVCOM         - nothing
 // 01 - VSH1 - VSH1 + DCVCOM - push toward black
 // 10 - VSL - VSL + DCVCOM - push toward white
@@ -162,16 +166,16 @@ namespace pimoroni {
 //    Group:
 //    0     1     2     3     4     5     6     7     8     9     10    11
       0xA0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // VS L0 - P0N0 - white to white: keep-alive, 2 ticks VSL
-      0xAA, 0x65, 0x50, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // VS L1 - P0N1 - white to black: stock black recipe (L3)
-      0x40, 0x68, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // VS L2 - P1N0 - black to white: stock white recipe (L0)
+      0x44, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // VS L1 - P0N1 - white to black: VSH1 in A+C (12 ticks)
+      0x88, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // VS L2 - P1N0 - black to white: VSL in A+C (12 ticks)
       0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // VS L3 - P1N1 - black to black: keep-alive, 2 ticks VSH1
       0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // VS L4
     });
 //    Phase:
 //       TP[A] TP[B] SR[AB] TP[C] TP[D] SR[CD] RP[]
-    data({0x02, 0x00, 0x00, 0x05, 0x0A, 0x00, 0x00}); // Group0
-    data({0x19, 0x19, 0x00, 0x02, 0x00, 0x00, 0x00}); // Group1
-    data({0x05, 0x0A, 0x00, 0x00, 0x00, 0x00, 0x00}); // Group2
+    data({0x02, 0x00, 0x00, 0x0A, 0x00, 0x00, 0x00}); // Group0
+    data({0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}); // Group1
+    data({0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}); // Group2
 
     // Remaining unused LUTs and config values
     data({
