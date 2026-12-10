@@ -140,16 +140,23 @@ namespace pimoroni {
 
   // Fast mode: R RAM (0x26) holds the previous frame, BW RAM (0x24) the new one,
   // 1 bit per pixel with 1 = black (see the ~ in update()). Row = R*2 + BW, so each
-  // row is an "old -> new" transition, all in group 0 (20 ticks total):
-  //   phase A (12 ticks): every pixel is pushed toward its target colour. For
+  // row is an "old -> new" transition, all in group 0 (28 ticks total):
+  //   phase A (16 ticks): changed pixels only, pushed to the new colour. Pixels
+  //                       that were black for a long time ("panel memory") need
+  //                       more push: a block held for 10 updates left a ghost for
+  //                       5 updates with 4 ticks here, 4 with 8, 3 with 16.
+  //   phase C (12 ticks): every pixel is pushed toward its target colour. For
   //                       unchanged pixels this keep-alive counters the drift from
   //                       the VCOM offset and, more importantly, clears the ghost
-  //                       a moved object leaves behind: the longer A, the shorter
-  //                       the trail (A=2: ~7 updates, A=6: ~4, A=12: ~2);
-  //   phase C (8 ticks):  changed pixels only, an extra push to the new colour
-  //                       (16 ticks was no better than 8).
-  // The keep-alive always pushes the same way (not DC-balanced), so don't make A
+  //                       a moved object leaves behind: the longer it is, the
+  //                       shorter the trail (2 ticks: ~7 updates, 6: ~4, 12: ~2).
+  // The keep-alive comes last so every pixel ends on its own push. With this much
+  // push, whites visibly brighten during the update and then relax slightly.
+  // The keep-alive always pushes the same way (not DC-balanced), so don't make it
   // longer than needed; an occasional full update balances things out.
+  // Possible next step: keep more per-pixel history in MCU RAM (e.g. how long a
+  // pixel has been black) and give long-black pixels an extra cleanup pass; the
+  // panel only has 2 bits per pixel, so it can't tell these apart by itself.
   // Direct drive, no shake: a moving object steps cleanly, no stretch/blank stages.
   // Gray pixels left by a full update are recorded as black/white, so the first
   // fast update after a full one can leave them slightly gray for a few updates.
@@ -160,10 +167,10 @@ namespace pimoroni {
 // High bit     P - R RAM  (0x26) - Previous frame, 1 = black
 // Low bit      N - BW RAM (0x24) - New frame,      1 = black
 //        PA PB   PC PD
-// 0xA0 = 10 10 | 00 00   (B is 0 ticks, so effectively VSL in A)
+// 0x0A = 00 00 | 10 10   (D is 0 ticks, so effectively VSL in C)
 // 0x44 = 01 00 | 01 00
 // 0x88 = 10 00 | 10 00
-// 0x40 = 01 00 | 00 00
+// 0x04 = 00 00 | 01 00
 // 00 - VSS - DCVCOM         - nothing
 // 01 - VSH1 - VSH1 + DCVCOM - push toward black
 // 10 - VSL - VSL + DCVCOM - push toward white
@@ -171,15 +178,15 @@ namespace pimoroni {
 //
 //    Group:
 //    0     1     2     3     4     5     6     7     8     9     10    11
-      0xA0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // VS L0 - P0N0 - white to white: keep-alive, VSL in A
+      0x0A, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // VS L0 - P0N0 - white to white: keep-alive, VSL in C
       0x44, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // VS L1 - P0N1 - white to black: VSH1 in A+C
       0x88, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // VS L2 - P1N0 - black to white: VSL in A+C
-      0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // VS L3 - P1N1 - black to black: keep-alive, VSH1 in A
+      0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // VS L3 - P1N1 - black to black: keep-alive, VSH1 in C
       0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // VS L4
     });
 //    Phase:
 //       TP[A] TP[B] SR[AB] TP[C] TP[D] SR[CD] RP[]
-    data({0x0C, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00}); // Group0
+    data({0x10, 0x00, 0x00, 0x0C, 0x00, 0x00, 0x00}); // Group0
     data({0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}); // Group1
     data({0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}); // Group2
 
