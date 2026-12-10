@@ -241,25 +241,37 @@ namespace pimoroni {
 
   }
 
+  // Read `len` bytes from a register (datasheet 6.1.2, Figure 6-2). The data pin
+  // (SDA) is bidirectional, so after the command byte we bit-bang the clock and
+  // read SDA as an input. The controller shifts each bit out on the falling edge
+  // and it is stable 50 ns before the next rising edge, where we sample it.
+  // Read mode is limited to 2.5 MHz (SCL high and low >= 180 ns, p. 42), so each
+  // half clock waits 1 us (~500 kHz).
   void SSD1680::read(uint8_t reg, size_t len, uint8_t *data) {
+    busy_wait();
+    memset(data, 0, len);
+
     gpio_put(CS, 0);
 
     gpio_put(DC, 0); // command mode
     spi_write_blocking(spi, &reg, 1);
 
     if(len > 0) {
-      gpio_put(DC, 1); // data mode
       gpio_set_function(SCK,  GPIO_FUNC_SIO);
+      gpio_put(SCK, false);
       gpio_set_dir(SCK, GPIO_OUT);
       gpio_set_function(MOSI, GPIO_FUNC_SIO);
       gpio_set_dir(MOSI, GPIO_IN);
-      for(auto i = 0u; i < len; i++) {
-        int byte = i / 8;
-        int bit = i % 8;
+      gpio_put(DC, 1); // data mode
+      sleep_us(1);
+
+      for(auto i = 0u; i < len * 8; i++) {
+        bool value = gpio_get(MOSI);  // sample just before the rising edge
+        data[i / 8] |= value << (7 - (i % 8));
         gpio_put(SCK, true);
-        bool value = gpio_get(MOSI);
-        data[byte] |= value << (7-bit);
-        gpio_put(SCK, false);
+        sleep_us(1);
+        gpio_put(SCK, false);         // controller shifts out the next bit
+        sleep_us(1);
       }
 
       gpio_set_function(SCK,  GPIO_FUNC_SPI);

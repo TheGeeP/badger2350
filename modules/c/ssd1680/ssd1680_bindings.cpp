@@ -61,6 +61,19 @@ mp_obj_t ssd1680_update_speed(mp_obj_t self_in, mp_obj_t speed_in) {
     return mp_const_none;
 }
 
+// display.read(reg, n): read n bytes from a controller register, e.g.
+// display.read(0x2D, 11) = OTP display options, byte 1 = VCOM register (p. 28).
+mp_obj_t ssd1680_read(mp_obj_t self_in, mp_obj_t reg_in, mp_obj_t len_in) {
+    (void)self_in;
+    mp_int_t len = mp_obj_get_int(len_in);
+    if(len < 1 || len > 64) {
+        mp_raise_ValueError(MP_ERROR_TEXT("read length must be 1..64"));
+    }
+    uint8_t buf[64];
+    display->read(mp_obj_get_int(reg_in), len, buf);
+    return mp_obj_new_bytes(buf, len);
+}
+
 mp_obj_t ssd1680_update(mp_obj_t self_in) {
     (void)self_in;
     display->update();
