@@ -13,6 +13,7 @@ extern "C" {
 namespace pimoroni {
   constexpr int WIDTH = 264;
   constexpr int HEIGHT = 176;
+  constexpr int FULL_FRAME_EVERY = 30;
 
   uint32_t __attribute__((section(".uninitialized_data"))) __attribute__((aligned (4))) framebuffer[WIDTH * HEIGHT];
 
@@ -20,6 +21,7 @@ namespace pimoroni {
   uint8_t __attribute__((section(".uninitialized_data"))) prevbuffer[(WIDTH * HEIGHT) / 8];
 
   bool prev_valid = false;
+  uint8_t fast_frame_count = 0;
 
   enum reg {
     DOC      = 0x01,  // Set Gate Driver Output
@@ -302,11 +304,15 @@ namespace pimoroni {
     // Wait for any previous update to finish
     busy_wait();
 
+    bool fast_mode = update_speed == SPEED_FAST && prev_valid && fast_frame_count < FULL_FRAME_EVERY;
+
     // Write the LUTs (~200us)
-    if(update_speed == SPEED_FAST && prev_valid) {
+    if(fast_mode) {
         write_luts_fast();
+        fast_frame_count++;
     } else {
         write_luts();
+        fast_frame_count = 0;
     }
 
     command(SRXC, {X_START});
@@ -325,7 +331,7 @@ namespace pimoroni {
       }
     }
 
-    if(update_speed == SPEED_FAST && prev_valid) {
+    if(fast_mode) {
         data(sizeof(prevbuffer), (const uint8_t*)prevbuffer);
     } else {
         data(sizeof(backbuffer), (const uint8_t*)backbuffer);
@@ -337,7 +343,7 @@ namespace pimoroni {
     command(SRYC, {Y_START_L, Y_START_H});
 
     command(WRAM_BW);
-    if(update_speed != SPEED_FAST || !prev_valid)
+    if(!fast_mode)
     {
         memset(backbuffer, 0, sizeof(backbuffer));
         for(auto y = 0; y < HEIGHT; y++) {
