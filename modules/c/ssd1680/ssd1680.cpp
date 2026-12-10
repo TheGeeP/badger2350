@@ -140,10 +140,16 @@ namespace pimoroni {
 
   // Fast mode: R RAM (0x26) holds the previous frame, BW RAM (0x24) the new one,
   // 1 bit per pixel with 1 = black (see the ~ in update()). Row = R*2 + BW, so each
-  // row is an "old -> new" transition, all in group 0 (14 ticks total):
-  //   phase A (2 ticks):  every pixel gets a keep-alive push toward its target colour,
-  //                       which counters the slow drift from the VCOM offset;
-  //   phase C (10 ticks): changed pixels only, driven straight to the new colour.
+  // row is an "old -> new" transition, all in group 0 (20 ticks total):
+  //   phase A (12 ticks): every pixel is pushed toward its target colour. For
+  //                       unchanged pixels this keep-alive counters the drift from
+  //                       the VCOM offset and, more importantly, clears the ghost
+  //                       a moved object leaves behind: the longer A, the shorter
+  //                       the trail (A=2: ~7 updates, A=6: ~4, A=12: ~2);
+  //   phase C (8 ticks):  changed pixels only, an extra push to the new colour
+  //                       (16 ticks was no better than 8).
+  // The keep-alive always pushes the same way (not DC-balanced), so don't make A
+  // longer than needed; an occasional full update balances things out.
   // Direct drive, no shake: a moving object steps cleanly, no stretch/blank stages.
   // Gray pixels left by a full update are recorded as black/white, so the first
   // fast update after a full one can leave them slightly gray for a few updates.
@@ -165,15 +171,15 @@ namespace pimoroni {
 //
 //    Group:
 //    0     1     2     3     4     5     6     7     8     9     10    11
-      0xA0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // VS L0 - P0N0 - white to white: keep-alive, 2 ticks VSL
-      0x44, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // VS L1 - P0N1 - white to black: VSH1 in A+C (12 ticks)
-      0x88, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // VS L2 - P1N0 - black to white: VSL in A+C (12 ticks)
-      0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // VS L3 - P1N1 - black to black: keep-alive, 2 ticks VSH1
+      0xA0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // VS L0 - P0N0 - white to white: keep-alive, VSL in A
+      0x44, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // VS L1 - P0N1 - white to black: VSH1 in A+C
+      0x88, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // VS L2 - P1N0 - black to white: VSL in A+C
+      0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // VS L3 - P1N1 - black to black: keep-alive, VSH1 in A
       0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // VS L4
     });
 //    Phase:
 //       TP[A] TP[B] SR[AB] TP[C] TP[D] SR[CD] RP[]
-    data({0x02, 0x00, 0x00, 0x0A, 0x00, 0x00, 0x00}); // Group0
+    data({0x0C, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00}); // Group0
     data({0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}); // Group1
     data({0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}); // Group2
 
